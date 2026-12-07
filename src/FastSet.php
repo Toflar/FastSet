@@ -6,6 +6,9 @@ namespace Toflar\FastSet;
 
 final class FastSet
 {
+    // Bump when the fingerprint or index layout changes
+    public const FORMAT = 'prefix16-offset32le-v1';
+
     /**
      * Very small buckets are faster to scan linearly than to binary-search.
      *
@@ -49,19 +52,21 @@ final class FastSet
             throw new \InvalidArgumentException('Directory does not exist.');
         }
 
-        if (!\in_array($this->hashAlgorithm, ['xxh3', 'xxh128'], true)) {
-            throw new \LogicException(\sprintf('Unsupported hash algorithm "%s". Use "xxh3" or "xxh128".', $this->hashAlgorithm));
-        }
-
-        if (!\in_array($this->hashAlgorithm, hash_algos(), true)) {
-            throw new \LogicException('Desired hash algorithm is not available.');
-        }
+        self::validateHashAlgorithm($this->hashAlgorithm);
 
         $this->fingerprintByteLength = 'xxh128' === $this->hashAlgorithm ? 16 : 8;
         $this->storedTailByteLength = $this->fingerprintByteLength - 2;
 
         $this->indexPath = $this->directory.'/index_'.$this->hashAlgorithm.'.bin';
         $this->hashesPath = $this->directory.'/hashes_'.$this->hashAlgorithm.'.bin';
+    }
+
+    /**
+     * @param list<CacheDirectory> $cacheDirectories
+     */
+    public static function fromSource(string $sourcePath, array $cacheDirectories, string $hashAlgorithm = 'xxh3'): self
+    {
+        return CacheDirectory::loadSource($sourcePath, $cacheDirectories, $hashAlgorithm);
     }
 
     public function has(string $entry): bool
@@ -102,15 +107,144 @@ final class FastSet
             return false;
         }
 
-        // Binary search within that bucket
-        $low = $startIndex;
-        $high = $endIndex - 1;
+        return $this->binarySearchBucket($queryFingerprintTailBytes, $startIndex, $endIndex - 1);
+    }
 
+    /**
+     * The source path must be a file built using the SetBuilder.
+     */
+    public function build(string $sourcePath): void
+    {
+        $lock = $this->acquireLock(LOCK_EX);
+        $temporaryPaths = [];
+
+        try {
+            $temporaryPaths[] = $this->createTemporaryPath();
+            $temporaryPaths[] = $this->createTemporaryPath();
+            $this->buildFiles($sourcePath, $temporaryPaths);
+
+            $this->publishFiles($lock, $temporaryPaths);
+        } finally {
+            fclose($lock);
+
+            foreach ($temporaryPaths as $path) {
+                if (is_file($path)) {
+                    unlink($path);
+                }
+            }
+        }
+    }
+
+    public function initialize(CacheDirectory|null $cacheDirectory = null): void
+    {
+        if (null !== $cacheDirectory?->expectedHash) {
+            [$hashes, $index] = $cacheDirectory->readVerified($this->hashesPath, $this->indexPath);
+        } elseif ($this->isInitialized) {
+            return;
+        } else {
+            [$hashes, $index] = $this->readLockedFiles();
+        }
+
+        $this->validateBlobs($hashes, $index);
+        $this->hashesBlob = $hashes;
+        $this->indexBlob = $index;
+        $this->isInitialized = true;
+    }
+
+    public function compiledHash(string $algorithm = 'sha256'): string
+    {
+        $this->initialize();
+
+        return self::hashCompiledFiles($this->indexBlob, $this->hashesBlob, $algorithm);
+    }
+
+    /**
+     * @internal
+     */
+    public static function hashCompiledFiles(string $index, string $hashes, string $algorithm): string
+    {
+        $context = hash_init($algorithm);
+        hash_update($context, $index);
+        hash_update($context, $hashes);
+
+        return hash_final($context);
+    }
+
+    /**
+     * Use the first 2 bytes of the fingerprint as prefix bucket key.
+     */
+    public function getPrefixKey(string $fingerprint): int
+    {
+        return (\ord($fingerprint[0]) << 8) | \ord($fingerprint[1]);
+    }
+
+    /**
+     * @internal
+     */
+    public function compileSource(string $source, string $digest, CacheDirectory|null $cacheDirectory): void
+    {
+        $snapshot = $this->directory.(str_ends_with($source, '.gz') ? '/source.gz' : '/source');
+
+        if (!@copy($source, $snapshot) || @hash_file('sha256', $snapshot) !== $digest) {
+            throw new \RuntimeException('Cannot snapshot FastSet source: '.$source);
+        }
+
+        $this->build($snapshot);
+        $this->initialize($cacheDirectory);
+
+        if (!@unlink($snapshot)) {
+            throw new \RuntimeException('Cannot remove FastSet source snapshot: '.$snapshot);
+        }
+    }
+
+    /**
+     * @internal
+     */
+    public static function validateHashAlgorithm(string $hashAlgorithm): void
+    {
+        if (!\in_array($hashAlgorithm, ['xxh3', 'xxh128'], true)) {
+            throw new \LogicException(\sprintf('Unsupported hash algorithm "%s". Use "xxh3" or "xxh128".', $hashAlgorithm));
+        }
+
+        if (!\in_array($hashAlgorithm, hash_algos(), true)) {
+            throw new \LogicException('Desired hash algorithm is not available.');
+        }
+    }
+
+    /**
+     * @return array{string, string}
+     */
+    private function readLockedFiles(): array
+    {
+        $lock = $this->acquireLock(LOCK_SH);
+
+        try {
+            $hashes = stream_get_contents($lock);
+            $index = @file_get_contents($this->indexPath);
+
+            if (false === $hashes || false === $index) {
+                throw new \RuntimeException('Hashes or index files do not exist.');
+            }
+
+            return [$hashes, $index];
+        } finally {
+            fclose($lock);
+        }
+    }
+
+    private function getFingerPrintForEntry(string $entry): string
+    {
+        return hash($this->hashAlgorithm, $entry, true);
+    }
+
+    private function binarySearchBucket(string $queryFingerprintTailBytes, int $low, int $high): bool
+    {
+        // Binary search within that bucket
         while ($low <= $high) {
             $mid = $low + $high >> 1;
-
             $middleTailByteOffset = $mid * $this->storedTailByteLength;
             $cmp = substr_compare($this->hashesBlob, $queryFingerprintTailBytes, $middleTailByteOffset, $this->storedTailByteLength);
+
             if (0 === $cmp) {
                 return true;
             }
@@ -125,10 +259,118 @@ final class FastSet
         return false;
     }
 
+    private function validateBlobs(string $hashesBlob, string $indexBlob): void
+    {
+        if (262148 !== \strlen($indexBlob)) {
+            throw new \RuntimeException('Invalid FastSet index: expected exactly 65537 unsigned 32-bit offsets (262148 bytes).');
+        }
+
+        if (0 !== \strlen($hashesBlob) % $this->storedTailByteLength) {
+            throw new \RuntimeException('Invalid FastSet hashes: incomplete fingerprint tail.');
+        }
+
+        $hashCount = intdiv(\strlen($hashesBlob), $this->storedTailByteLength);
+        $offsets = unpack('V*', $indexBlob);
+        $previousOffset = 0;
+
+        foreach ($offsets as $offset) {
+            if ($offset < $previousOffset || $offset > $hashCount) {
+                throw new \RuntimeException('Invalid FastSet index: offsets must be monotonic and within the hash count.');
+            }
+
+            $previousOffset = $offset;
+        }
+
+        if (0 !== $offsets[1] || $previousOffset !== $hashCount) {
+            throw new \RuntimeException('Invalid FastSet index: first and final offsets must span all hashes.');
+        }
+    }
+
     /**
-     * The source path must be a file built using the SetBuilder.
+     * @return resource
      */
-    public function build(string $sourcePath): void
+    private function acquireLock(int $operation)
+    {
+        $path = $this->hashesPath;
+        $handle = @fopen($path, LOCK_EX === $operation ? 'c+' : 'r');
+
+        if (false === $handle) {
+            throw new \RuntimeException(\sprintf('Hashes file "%s" does not exist or cannot be opened for locking.', $path));
+        }
+
+        if (!flock($handle, $operation)) {
+            fclose($handle);
+
+            throw new \RuntimeException(\sprintf('Cannot acquire FastSet lock "%s".', $path));
+        }
+
+        return $handle;
+    }
+
+    /**
+     * @param resource              $hashFile
+     * @param array{string, string} $paths
+     */
+    private function publishFiles($hashFile, array $paths): void
+    {
+        $permissions = is_file($this->indexPath) ? @fileperms($this->indexPath) : 0666 & ~umask();
+
+        if (false === $permissions || !@chmod($paths[1], $permissions & 0777)) {
+            throw new \RuntimeException('Cannot set FastSet index permissions.');
+        }
+
+        $temporaryHashes = @fopen($paths[0], 'r');
+
+        if (false === $temporaryHashes) {
+            throw new \RuntimeException('Cannot read temporary FastSet hashes.');
+        }
+
+        try {
+            // Invalidate the old index first so an interrupted publication cannot leave mixed generations
+            if (is_file($this->indexPath) && !@unlink($this->indexPath)) {
+                throw new \RuntimeException('Cannot invalidate the previous FastSet index.');
+            }
+
+            // Keep the hashes inode in place because readers and builders lock this file
+            if (!ftruncate($hashFile, 0) || !rewind($hashFile)) {
+                throw new \RuntimeException('Cannot truncate FastSet hashes.');
+            }
+
+            $written = stream_copy_to_stream($temporaryHashes, $hashFile);
+
+            if (false === $written || $written !== filesize($paths[0]) || !fflush($hashFile)) {
+                throw new \RuntimeException('Cannot publish FastSet hashes.');
+            }
+
+            if (!@rename($paths[1], $this->indexPath)) {
+                throw new \RuntimeException('Cannot publish FastSet index.');
+            }
+        } finally {
+            fclose($temporaryHashes);
+        }
+    }
+
+    private function createTemporaryPath(): string
+    {
+        $path = @tempnam($this->directory, '.fast-set-');
+
+        if (false === $path) {
+            throw new \RuntimeException('Cannot create temporary FastSet file.');
+        }
+
+        if (\dirname($path) !== realpath($this->directory)) {
+            unlink($path);
+
+            throw new \RuntimeException('Temporary FastSet files must be created in the dictionary directory.');
+        }
+
+        return $path;
+    }
+
+    /**
+     * @param array{string, string} $paths
+     */
+    private function buildFiles(string $sourcePath, array $paths): void
     {
         $fingerPrints = [];
 
@@ -139,71 +381,72 @@ final class FastSet
             },
         );
 
+        if (\count($fingerPrints) > 0xFFFFFFFF) {
+            throw new \RuntimeException('Too many fingerprints for unsigned 32-bit index offsets.');
+        }
+
         // Sort all fingerprints so we can binary-search them later
         sort($fingerPrints, SORT_STRING);
 
-        // For each possible 2-byte prefix (0..65535), count how many fingerprints start with that prefix.
-        // This lets us build a prefix -> [start, end] lookup table.
+        // For each possible 2-byte prefix (0..65535), count how many fingerprints start with that prefix
+        // This lets us build a prefix -> [start, end] lookup table
         $prefixCounts = array_fill(0, 65536, 0);
+        $hashFile = $this->openFileHandleForWriting($paths[0]);
 
-        $hashFile = $this->openFileHandleForWriting($this->hashesPath);
+        try {
+            foreach ($fingerPrints as $fingerprint) {
+                $prefixKey = $this->getPrefixKey($fingerprint);
+                ++$prefixCounts[$prefixKey];
 
-        foreach ($fingerPrints as $fingerprint) {
-            $prefixKey = $this->getPrefixKey($fingerprint);
-            ++$prefixCounts[$prefixKey];
-
-            // Skip the first 2 bytes in our hashes.bin - they are already part of the index.bin
-            // so we can save 2 bytes per fingerprint to reduce our memory footprint even more
-            fwrite($hashFile, substr($fingerprint, 2, $this->storedTailByteLength));
+                // Skip the first 2 bytes in our hashes.bin - they are already part of the index.bin
+                // so we can save 2 bytes per fingerprint to reduce our memory footprint even more
+                $this->writeBytes($hashFile, substr($fingerprint, 2, $this->storedTailByteLength));
+            }
+        } finally {
+            fclose($hashFile);
         }
 
-        fclose($hashFile);
-
-        // Build the prefix index
-        $indexFile = $this->openFileHandleForWriting($this->indexPath);
-        $currentOffset = 0;
-
-        for ($prefix = 0; $prefix < 65536; ++$prefix) {
-            // Write starting index for this prefix
-            fwrite($indexFile, pack('V', $currentOffset));
-            // Advance by the number of fingerprints in this bucket
-            $currentOffset += $prefixCounts[$prefix];
-        }
-
-        // Final placeholder entry: start offset after the last prefix
-        fwrite($indexFile, pack('V', $currentOffset));
-        fclose($indexFile);
-    }
-
-    public function initialize(): void
-    {
-        if ($this->isInitialized) {
-            return;
-        }
-
-        $hashesBlob = @file_get_contents($this->hashesPath);
-        $indexBlob = @file_get_contents($this->indexPath);
-
-        if (false === $hashesBlob || false === $indexBlob) {
-            throw new \RuntimeException('Hashes or index files do not exist.');
-        }
-
-        $this->hashesBlob = $hashesBlob;
-        $this->indexBlob = $indexBlob;
-        $this->isInitialized = true;
+        $this->writeIndex($paths[1], $prefixCounts);
     }
 
     /**
-     * Use the first 2 bytes of the fingerprint as prefix bucket key.
+     * @param list<int> $prefixCounts
      */
-    public function getPrefixKey(string $fingerprint): int
+    private function writeIndex(string $path, array $prefixCounts): void
     {
-        return (\ord($fingerprint[0]) << 8) | \ord($fingerprint[1]);
+        // Build the prefix index
+        $indexFile = $this->openFileHandleForWriting($path);
+        $currentOffset = 0;
+
+        try {
+            for ($prefix = 0; $prefix < 65536; ++$prefix) {
+                // Write starting index for this prefix
+                $this->writeBytes($indexFile, pack('V', $currentOffset));
+                // Advance by the number of fingerprints in this bucket
+                $currentOffset += $prefixCounts[$prefix];
+            }
+
+            // Final placeholder entry: start offset after the last prefix
+            $this->writeBytes($indexFile, pack('V', $currentOffset));
+        } finally {
+            fclose($indexFile);
+        }
     }
 
-    private function getFingerPrintForEntry(string $entry): string
+    /**
+     * @param resource $handle
+     */
+    private function writeBytes($handle, string $bytes): void
     {
-        return hash($this->hashAlgorithm, $entry, true);
+        while ('' !== $bytes) {
+            $written = @fwrite($handle, $bytes);
+
+            if (false === $written || 0 === $written) {
+                throw new \RuntimeException('Cannot write FastSet data.');
+            }
+
+            $bytes = substr($bytes, $written);
+        }
     }
 
     /**
@@ -211,7 +454,8 @@ final class FastSet
      */
     private function openFileHandleForWriting(string $filePath)
     {
-        $handle = fopen($filePath, 'w');
+        $handle = @fopen($filePath, 'w');
+
         if (false === $handle) {
             throw new \RuntimeException(\sprintf('Cannot open "%s" for writing.', $filePath));
         }

@@ -85,6 +85,44 @@ composer require toflar/fast-set
 
 ## Usage
 
+Pass the encoded source and an ordered list of cache directories. FastSet
+reuses entries keyed by source contents, hash algorithm and binary format.
+
+```php
+use Toflar\FastSet\CacheDirectory;
+use Toflar\FastSet\FastSet;
+
+$source = __DIR__.'/dictionary.gz';
+$cache = __DIR__.'/cache';
+$set = FastSet::fromSource($source, [new CacheDirectory($cache)]);
+```
+
+During packaging, build the trusted dictionary and record its compiled checksum:
+
+```php
+$set = new FastSet($buildDirectory);
+$set->build($source);
+$expectedHash = $set->compiledHash('sha256');
+```
+
+Pass the recorded checksum for each directory that requires verification:
+
+```php
+$set = FastSet::fromSource($source, [
+    new CacheDirectory(sys_get_temp_dir(), $expectedHash, 'sha256'),
+    new CacheDirectory($cache),
+]);
+```
+
+The checksum covers the compiled index followed by the hashes file. The checksum
+algorithm defaults to SHA-256 and is independent of the set's fingerprint algorithm.
+Omit the checksum only for directories whose writers you trust. FastSet checks
+all warm entries before attempting a build in order. Published files are readable
+by users who can traverse the cache directory.
+
+For explicit builds and loads in a caller-managed directory, use the constructor
+and methods below.
+
 ### 1. Build the set (one-time)
 
 Hashes are an excellent tool for evenly distributing entries, which is exactly what makes lookups in `FastSet` 
@@ -188,6 +226,9 @@ if ($set->has('look-me-up')) {
 
 The `hashes_<hash_algorithm>.bin` and `index_<hash_algorithm>.bin` files are loaded lazily on first lookup, but you can also call `initialize()` 
 explicitly if you want to load them into memory at a specific point in time.
+
+Missing or invalid cache files cause a `RuntimeException`. Rebuild the dictionary and retry initialization.
+Concurrent builds and initialization use file locking. Keep the hashes file in place while FastSet is in use.
 
 ---
 
