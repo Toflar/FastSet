@@ -3,3 +3,13 @@ parameters:
         -
             identifier: filesystemcall.unsafe
             path: tests/FastSetTest.php
+        # Native filesystem operations keep this library free of runtime dependencies
+        -
+            identifier: filesystemcall.unsafe
+            paths:
+                - src/CacheDirectory.php
+                - src/FastSet.php
+        # Concurrency tests exercise real PHP processes without an additional dependency
+        -
+            identifier: syscall.unsafe
+            path: tests/FastSetTest.php
