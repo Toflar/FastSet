@@ -12,12 +12,16 @@ jobs:
         uses: 'terminal42/code-quality-tools/.github/workflows/code-quality.yml@main'
 
     tests:
-        name: 'PHP ${{ matrix.php }}'
-        runs-on: ubuntu-latest
+        name: 'PHP ${{ matrix.php }} on ${{ matrix.os }}'
+        runs-on: ${{ matrix.os }}
         strategy:
             fail-fast: false
             matrix:
-                php: ['8.1', '8.2', '8.3', '8.4', '8.5']
+                os: [ubuntu-latest]
+                php: ['8.1', '8.2', '8.3', '8.4', '8.5', '8.6']
+                include:
+                    - os: windows-latest
+                      php: '8.4'
         steps:
             - name: Setup PHP
               uses: shivammathur/setup-php@v2
