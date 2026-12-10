@@ -263,6 +263,8 @@ final class FastSetTest extends TestCase
     #[TestWith(['read'])]
     public function testCacheOperationsWaitForLock(string $operation): void
     {
+        $this->skipOnWindows();
+
         SetBuilder::buildFromArray(['common', 'first'], $this->testDirectory.'/first');
         (new FastSet($this->testDirectory))->build($this->testDirectory.'/first');
         $lock = fopen($this->testDirectory.'/hashes_xxh3.bin', 'r+');
@@ -286,6 +288,8 @@ final class FastSetTest extends TestCase
     #[TestWith(['xxh128'])]
     public function testConcurrentCacheConstruction(string $algorithm): void
     {
+        $this->skipOnWindows();
+
         SetBuilder::buildFromArray(['common', 'first'], $this->testDirectory.'/first');
         SetBuilder::buildFromArray(['common', 'second'], $this->testDirectory.'/second');
         (new FastSet($this->testDirectory, $algorithm))->build($this->testDirectory.'/first');
@@ -365,6 +369,8 @@ final class FastSetTest extends TestCase
 
     public function testWarmFallbackDoesNotCreatePublicEntry(): void
     {
+        $this->skipOnWindows();
+
         $source = $this->testDirectory.'/source';
         $this->packageSource('first');
         FastSet::fromSource($source, [new CacheDirectory($this->testDirectory.'/fallback')]);
@@ -403,6 +409,8 @@ final class FastSetTest extends TestCase
 
     public function testSharedCacheIgnoresAnOlderFormat(): void
     {
+        $this->skipOnWindows();
+
         $this->packageSource('first');
         $this->runSharedWorker('shared-first', 'xxh3');
         [$entry] = $this->sharedEntries();
@@ -417,6 +425,8 @@ final class FastSetTest extends TestCase
 
     public function testConcurrentFirstUseRebuildsAnAbandonedOrDeletedSharedCache(): void
     {
+        $this->skipOnWindows();
+
         $this->packageSource('first');
         $this->runSharedWorker('shared-first', 'xxh3');
         [$entry] = $this->sharedEntries();
@@ -453,6 +463,8 @@ final class FastSetTest extends TestCase
     #[TestWith(['index_xxh3.bin'])]
     public function testSubstitutedCompiledSetFallsBackToTrustedSource(string $replace): void
     {
+        $this->skipOnWindows();
+
         $this->packageSource('first');
         $this->runSharedWorker('shared-first', 'xxh3');
         [$entry] = $this->sharedEntries();
@@ -475,6 +487,13 @@ final class FastSetTest extends TestCase
         $this->assertFileExists($this->testDirectory.'/fallback/'.basename($entry).'/index_xxh3.bin');
         touch($this->testDirectory.'/blocked');
         $this->runSharedWorker('shared-blocked', 'xxh3');
+    }
+
+    private function skipOnWindows(): void
+    {
+        if ('Windows' === PHP_OS_FAMILY) {
+            $this->markTestSkipped('Relies on POSIX permissions, advisory file locks or path semantics.');
+        }
     }
 
     private function packageSource(string $term): void
