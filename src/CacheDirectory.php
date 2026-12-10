@@ -114,6 +114,11 @@ final class CacheDirectory
             throw new \RuntimeException(\sprintf('Cannot create FastSet cache directory "%s".', $root));
         }
 
+        // Windows has no POSIX permission bits: directories always report 0777 without a sticky bit
+        if ('\\' === \DIRECTORY_SEPARATOR) {
+            return;
+        }
+
         // A writable shared root needs the sticky bit to protect our staging directory
         $mode = fileperms($root);
 
