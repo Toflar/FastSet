@@ -263,8 +263,6 @@ final class FastSetTest extends TestCase
     #[TestWith(['read'])]
     public function testCacheOperationsWaitForLock(string $operation): void
     {
-        $this->skipOnWindows('stream_select() does not work on process pipes on Windows.');
-
         SetBuilder::buildFromArray(['common', 'first'], $this->testDirectory.'/first');
         (new FastSet($this->testDirectory))->build($this->testDirectory.'/first');
         $lock = fopen($this->testDirectory.'/hashes_xxh3.bin', 'r+');
@@ -288,8 +286,6 @@ final class FastSetTest extends TestCase
     #[TestWith(['xxh128'])]
     public function testConcurrentCacheConstruction(string $algorithm): void
     {
-        $this->skipOnWindows('Not verified on Windows: file locks behave differently.');
-
         SetBuilder::buildFromArray(['common', 'first'], $this->testDirectory.'/first');
         SetBuilder::buildFromArray(['common', 'second'], $this->testDirectory.'/second');
         (new FastSet($this->testDirectory, $algorithm))->build($this->testDirectory.'/first');
@@ -421,8 +417,6 @@ final class FastSetTest extends TestCase
 
     public function testConcurrentFirstUseRebuildsAnAbandonedOrDeletedSharedCache(): void
     {
-        $this->skipOnWindows('Not verified on Windows: deletes read-only files.');
-
         $this->packageSource('first');
         $this->runSharedWorker('shared-first', 'xxh3');
         [$entry] = $this->sharedEntries();
@@ -459,14 +453,15 @@ final class FastSetTest extends TestCase
     #[TestWith(['index_xxh3.bin'])]
     public function testSubstitutedCompiledSetFallsBackToTrustedSource(string $replace): void
     {
-        $this->skipOnWindows('Asserts POSIX permission bits.');
-
         $this->packageSource('first');
         $this->runSharedWorker('shared-first', 'xxh3');
         [$entry] = $this->sharedEntries();
-        $this->assertSame(0755, fileperms($entry) & 0777);
-        $this->assertSame(0444, fileperms($entry.'/hashes_xxh3.bin') & 0777);
-        $this->assertSame(0444, fileperms($entry.'/index_xxh3.bin') & 0777);
+
+        if ('Windows' !== PHP_OS_FAMILY) {
+            $this->assertSame(0755, fileperms($entry) & 0777);
+            $this->assertSame(0444, fileperms($entry.'/hashes_xxh3.bin') & 0777);
+            $this->assertSame(0444, fileperms($entry.'/index_xxh3.bin') & 0777);
+        }
 
         // Replace the published pair with a complete dictionary of the same size
         SetBuilder::buildFromArray(['second'], $this->testDirectory.'/wrong');
@@ -483,13 +478,6 @@ final class FastSetTest extends TestCase
         $this->assertFileExists($this->testDirectory.'/fallback/'.basename($entry).'/index_xxh3.bin');
         touch($this->testDirectory.'/blocked');
         $this->runSharedWorker('shared-blocked', 'xxh3');
-    }
-
-    private function skipOnWindows(string $reason): void
-    {
-        if ('Windows' === PHP_OS_FAMILY) {
-            $this->markTestSkipped($reason);
-        }
     }
 
     /**

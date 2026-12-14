@@ -115,7 +115,7 @@ final class CacheDirectory
         }
 
         // Windows has no POSIX permission bits: directories always report 0777 without a sticky bit
-        if ('Windows' === \PHP_OS_FAMILY) {
+        if ('Windows' === PHP_OS_FAMILY) {
             return;
         }
 
@@ -162,8 +162,11 @@ final class CacheDirectory
             @unlink($directory.'/'.$file);
         }
 
+        // Windows keeps only the first three characters of a tempnam() prefix
+        $prefix = 'Windows' === PHP_OS_FAMILY ? '.fa' : '.fast-set-';
+
         foreach (new \FilesystemIterator($directory) as $file) {
-            if (str_starts_with($file->getFilename(), '.fast-set-')) {
+            if (str_starts_with($file->getFilename(), $prefix)) {
                 @unlink($file->getPathname());
             }
         }
