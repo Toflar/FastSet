@@ -222,7 +222,7 @@ final class FastSetTest extends TestCase
         } catch (\UnexpectedValueException) {
             $this->assertSame($hashes, file_get_contents($this->testDirectory.'/hashes_xxh3.bin'));
             $this->assertSame($index, file_get_contents($this->testDirectory.'/index_xxh3.bin'));
-            $this->assertSame([], glob($this->testDirectory.'/.fast-set-*'));
+            $this->assertSame([], $this->temporaryFiles());
         }
 
         $this->assertTrue($fastSet->has('test'));
@@ -244,7 +244,7 @@ final class FastSetTest extends TestCase
             $this->assertSame('Cannot publish FastSet index.', $exception->getMessage());
         }
 
-        $this->assertSame([], glob($this->testDirectory.'/.fast-set-*'));
+        $this->assertSame([], $this->temporaryFiles());
 
         try {
             $set->initialize();
@@ -263,6 +263,10 @@ final class FastSetTest extends TestCase
     #[TestWith(['read'])]
     public function testCacheOperationsWaitForLock(string $operation): void
     {
+        if ('Windows' === PHP_OS_FAMILY) {
+            $this->markTestSkipped('stream_select() cannot wait on process pipes on Windows.');
+        }
+
         SetBuilder::buildFromArray(['common', 'first'], $this->testDirectory.'/first');
         (new FastSet($this->testDirectory))->build($this->testDirectory.'/first');
         $lock = fopen($this->testDirectory.'/hashes_xxh3.bin', 'r+');
@@ -304,7 +308,7 @@ final class FastSetTest extends TestCase
             $this->assertWorkerSucceeded($process, $pipes);
         }
 
-        $this->assertSame([], glob($this->testDirectory.'/.fast-set-*'));
+        $this->assertSame([], $this->temporaryFiles());
     }
 
     public function testCallerCacheTracksSourceChanges(): void
@@ -456,9 +460,12 @@ final class FastSetTest extends TestCase
         $this->packageSource('first');
         $this->runSharedWorker('shared-first', 'xxh3');
         [$entry] = $this->sharedEntries();
-        $this->assertSame(0755, fileperms($entry) & 0777);
-        $this->assertSame(0444, fileperms($entry.'/hashes_xxh3.bin') & 0777);
-        $this->assertSame(0444, fileperms($entry.'/index_xxh3.bin') & 0777);
+
+        if ('Windows' !== PHP_OS_FAMILY) {
+            $this->assertSame(0755, fileperms($entry) & 0777);
+            $this->assertSame(0444, fileperms($entry.'/hashes_xxh3.bin') & 0777);
+            $this->assertSame(0444, fileperms($entry.'/index_xxh3.bin') & 0777);
+        }
 
         // Replace the published pair with a complete dictionary of the same size
         SetBuilder::buildFromArray(['second'], $this->testDirectory.'/wrong');
@@ -475,6 +482,18 @@ final class FastSetTest extends TestCase
         $this->assertFileExists($this->testDirectory.'/fallback/'.basename($entry).'/index_xxh3.bin');
         touch($this->testDirectory.'/blocked');
         $this->runSharedWorker('shared-blocked', 'xxh3');
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function temporaryFiles(): array
+    {
+        // Windows keeps only the first three characters of a tempnam() prefix
+        // https://www.php.net/manual/en/function.tempnam.php
+        $prefix = 'Windows' === PHP_OS_FAMILY ? '.fa' : '.fast-set-';
+
+        return glob($this->testDirectory.'/'.$prefix.'*') ?: [];
     }
 
     private function packageSource(string $term): void

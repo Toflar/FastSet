@@ -114,6 +114,11 @@ final class CacheDirectory
             throw new \RuntimeException(\sprintf('Cannot create FastSet cache directory "%s".', $root));
         }
 
+        // Windows has no POSIX permission bits: directories always report 0777 without a sticky bit
+        if ('Windows' === PHP_OS_FAMILY) {
+            return;
+        }
+
         // A writable shared root needs the sticky bit to protect our staging directory
         $mode = fileperms($root);
 
@@ -124,6 +129,11 @@ final class CacheDirectory
 
     private function preparePublication(string $stage, string $algorithm): void
     {
+        // Windows turns mode 0444 into the read-only attribute, which blocks deleting the files
+        if ('Windows' === PHP_OS_FAMILY) {
+            return;
+        }
+
         if (!chmod($stage.'/index_'.$algorithm.'.bin', 0444) || !chmod($stage.'/hashes_'.$algorithm.'.bin', 0444) || !chmod($stage, 0755)) {
             throw new \RuntimeException('Cannot set shared FastSet permissions: '.$stage);
         }
@@ -157,8 +167,12 @@ final class CacheDirectory
             @unlink($directory.'/'.$file);
         }
 
+        // Windows keeps only the first three characters of a tempnam() prefix
+        // https://www.php.net/manual/en/function.tempnam.php
+        $prefix = 'Windows' === PHP_OS_FAMILY ? '.fa' : '.fast-set-';
+
         foreach (new \FilesystemIterator($directory) as $file) {
-            if (str_starts_with($file->getFilename(), '.fast-set-')) {
+            if (str_starts_with($file->getFilename(), $prefix)) {
                 @unlink($file->getPathname());
             }
         }
