@@ -115,7 +115,7 @@ final class CacheDirectory
         }
 
         // Windows has no POSIX permission bits: directories always report 0777 without a sticky bit
-        if ('\\' === \DIRECTORY_SEPARATOR) {
+        if ('Windows' === \PHP_OS_FAMILY) {
             return;
         }
 
