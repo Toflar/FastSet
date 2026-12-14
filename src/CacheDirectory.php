@@ -129,6 +129,11 @@ final class CacheDirectory
 
     private function preparePublication(string $stage, string $algorithm): void
     {
+        // Windows turns mode 0444 into the read-only attribute, which blocks deleting the files
+        if ('Windows' === PHP_OS_FAMILY) {
+            return;
+        }
+
         if (!chmod($stage.'/index_'.$algorithm.'.bin', 0444) || !chmod($stage.'/hashes_'.$algorithm.'.bin', 0444) || !chmod($stage, 0755)) {
             throw new \RuntimeException('Cannot set shared FastSet permissions: '.$stage);
         }

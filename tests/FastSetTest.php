@@ -263,6 +263,10 @@ final class FastSetTest extends TestCase
     #[TestWith(['read'])]
     public function testCacheOperationsWaitForLock(string $operation): void
     {
+        if ('Windows' === PHP_OS_FAMILY) {
+            $this->markTestSkipped('stream_select() cannot wait on process pipes on Windows.');
+        }
+
         SetBuilder::buildFromArray(['common', 'first'], $this->testDirectory.'/first');
         (new FastSet($this->testDirectory))->build($this->testDirectory.'/first');
         $lock = fopen($this->testDirectory.'/hashes_xxh3.bin', 'r+');
