@@ -168,6 +168,7 @@ final class CacheDirectory
         }
 
         // Windows keeps only the first three characters of a tempnam() prefix
+        // https://www.php.net/manual/en/function.tempnam.php
         $prefix = 'Windows' === PHP_OS_FAMILY ? '.fa' : '.fast-set-';
 
         foreach (new \FilesystemIterator($directory) as $file) {
